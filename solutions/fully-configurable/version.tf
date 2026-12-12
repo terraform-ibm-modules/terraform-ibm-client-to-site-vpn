@@ -4,7 +4,7 @@ terraform {
     # Locking into an exact version for a deployable architecture
     ibm = {
       source  = "IBM-Cloud/ibm"
-      version = "2.10.1"
+      version = "2.11.0"
     }
     time = {
       source  = "hashicorp/time"
