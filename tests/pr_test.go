@@ -2,26 +2,15 @@
 package test
 
 import (
-	"context"
-	"fmt"
 	"log"
 	"os"
-	"strings"
 	"testing"
 
-	"github.com/google/uuid"
-	"github.com/gruntwork-io/terratest/modules/files"
-	"github.com/gruntwork-io/terratest/modules/logger"
-	"github.com/gruntwork-io/terratest/modules/random"
-	"github.com/gruntwork-io/terratest/modules/terraform"
-	"github.com/stretchr/testify/require"
 	"github.com/terraform-ibm-modules/ibmcloud-terratest-wrapper/cloudinfo"
 	"github.com/terraform-ibm-modules/ibmcloud-terratest-wrapper/common"
-	"github.com/terraform-ibm-modules/ibmcloud-terratest-wrapper/testaddons"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/terraform-ibm-modules/ibmcloud-terratest-wrapper/testhelper"
-	"github.com/terraform-ibm-modules/ibmcloud-terratest-wrapper/testschematic"
 )
 
 // const resourceGroup = "geretain-test-client-to-site-vpn"
@@ -29,8 +18,6 @@ const yamlLocation = "../common-dev-assets/common-go-assets/common-permanent-res
 
 var sharedInfoSvc *cloudinfo.CloudInfoService
 var permanentResources map[string]interface{}
-
-const fullyConfigurableFlavorDir = "solutions/fully-configurable"
 
 // TestMain will be run before any parallel tests, used to read data from yaml for use with tests
 func TestMain(m *testing.M) {
@@ -93,285 +80,32 @@ func TestRunHAUpgrade(t *testing.T) {
 	}
 }
 
-func setupFullyConfigurableOptions(t *testing.T, prefix string) (*testschematic.TestSchematicOptions, *terraform.Options) {
-
-	// ------------------------------------------------------------------------------------------------------
-	// Create SLZ VPC, resource group first
-	// ------------------------------------------------------------------------------------------------------
-	realTerraformDir := "./resources"
-	tempTerraformDir, _ := files.CopyTerraformFolderToTemp(realTerraformDir, fmt.Sprintf(prefix+"-%s", strings.ToLower(random.UniqueID())))
-
-	// Verify ibmcloud_api_key variable is set
-	checkVariable := "TF_VAR_ibmcloud_api_key"
-	val, present := os.LookupEnv(checkVariable)
-	require.True(t, present, checkVariable+" environment variable not set")
-	require.NotEqual(t, "", val, checkVariable+" environment variable is empty")
-
-	// Programmatically determine region to use based on availability
-	region, _ := testhelper.GetBestVpcRegion(val, "../common-dev-assets/common-go-assets/cloudinfo-region-vpc-gen2-prefs.yaml", "eu-de")
-
-	logger.Log(t, "Tempdir: ", tempTerraformDir)
-	existingTerraformOptions := terraform.WithDefaultRetryableErrors(t, &terraform.Options{
-		TerraformDir: tempTerraformDir,
-		Vars: map[string]interface{}{
-			"prefix":        prefix,
-			"region":        region,
-			"resource_tags": []string{"test-schematic"},
-		},
-		// Set Upgrade to true to ensure latest version of providers and modules are used by terratest.
-		// This is the same as setting the -upgrade=true flag with terraform.
-		Upgrade: true,
-	})
-
-	terraform.WorkspaceSelectOrNewContext(t, context.Background(), existingTerraformOptions, prefix)
-	_, existErr := terraform.InitAndApplyContextE(t, context.Background(), existingTerraformOptions)
-
-	if existErr != nil {
-		assert.True(t, existErr == nil, "Init and Apply of temp resources (SLZ VPC and Secrets Manager) failed")
-		return nil, nil
-	}
-
-	options := testschematic.TestSchematicOptionsDefault(&testschematic.TestSchematicOptions{
-		Testing: t,
-		Prefix:  prefix,
-		TarIncludePatterns: []string{
-			fullyConfigurableFlavorDir + "/*.*",
-			"*.tf",
-		},
-		ResourceGroup:          terraform.OutputContext(t, context.Background(), existingTerraformOptions, "resource_group_name"),
-		TemplateFolder:         fullyConfigurableFlavorDir,
-		Tags:                   []string{"test-schematic"},
-		DeleteWorkspaceOnFail:  false,
-		WaitJobCompleteMinutes: 60,
-		Region:                 region,
-	})
-	options.TerraformVars = []testschematic.TestSchematicTerraformVar{
-		{Name: "ibmcloud_api_key", Value: options.RequiredEnvironmentVars["TF_VAR_ibmcloud_api_key"], DataType: "string", Secure: true},
-		{Name: "prefix", Value: options.Prefix, DataType: "string"},
-		{Name: "existing_resource_group_name", Value: terraform.OutputContext(t, context.Background(), existingTerraformOptions, "resource_group_name"), DataType: "string"},
-		{Name: "existing_secrets_manager_instance_crn", Value: permanentResources["secretsManagerCRN"], DataType: "string"},
-		{Name: "existing_vpc_crn", Value: terraform.OutputContext(t, context.Background(), existingTerraformOptions, "management_vpc_crn"), DataType: "string"},
-		{Name: "private_cert_engine_config_root_ca_common_name", Value: fmt.Sprintf("%s%s", options.Prefix, ".com"), DataType: "string"},
-		{Name: "private_cert_engine_config_template_name", Value: permanentResources["privateCertTemplateName"], DataType: "string"},
-		{Name: "provider_visibility", Value: "public", DataType: "string"},
-		{Name: "remote_cidr", Value: "10.10.120.0/24", DataType: "string"},
-		{Name: "vpn_subnet_cidr_zone_1", Value: "10.10.40.0/24", DataType: "string"},
-		{Name: "vpn_subnet_cidr_zone_2", Value: "10.10.80.0/24", DataType: "string"},
-		{Name: "vpn_client_access_acl_ids", Value: []string{terraform.OutputContext(t, context.Background(), existingTerraformOptions, "default_network_acl_id")}, DataType: "list(string)"},
-		{Name: "protocol", Value: "tcp", DataType: "string"},
-	}
-
-	return options, existingTerraformOptions
-}
-
-func TestFullyConfigurableSolutionInSchematics(t *testing.T) {
+func TestRunBasicExample(t *testing.T) {
 	t.Parallel()
-	prefix := fmt.Sprintf("cts-s-%s", strings.ToLower(random.UniqueID()))
-	options, existingTerraformOptions := setupFullyConfigurableOptions(t, prefix)
-	if options == nil || existingTerraformOptions == nil {
-		t.Fatal("Failed to create agent schematic options (prerequisite Terraform deployment failed)")
-	}
 
-	err := options.RunSchematicTest()
+	options := testhelper.TestOptionsDefaultWithVars(&testhelper.TestOptions{
+		Testing:          t,
+		TerraformDir:     "examples/basic",
+		CloudInfoService: sharedInfoSvc,
+		Prefix:           "cts-basic",
+		/*
+		 Comment out the 'ResourceGroup' input to force this tests to create a unique resource group to ensure tests do
+		 not clash. This is due to the fact that an auth policy may already exist in this resource group since we are
+		 re-using a permanent secrets-manager instance, and the auth policy cannot be scoped to an exact VPN instance
+		 ID. This is due to the face that the VPN can't be provisioned without the cert from secrets manager, but it
+		 can't grab the cert from secrets manager until the policy is created. By using a new resource group, the auth
+		 policy will not already exist since this module scopes auth policies by resource group.
+		*/
+		//ResourceGroup: resourceGroup,
+		TerraformVars: map[string]interface{}{
+			"vpn_client_access_group_users": []string{"GoldenEye.Operations@ibm.com"},
+			"secrets_manager_guid":          permanentResources["secretsManagerGuid"],
+			"secrets_manager_region":        permanentResources["secretsManagerRegion"],
+			"certificate_template_name":     permanentResources["privateCertTemplateName"],
+		},
+	})
+
+	output, err := options.RunTestConsistency()
 	assert.Nil(t, err, "This should not have errored")
-
-	// Check if "DO_NOT_DESTROY_ON_FAILURE" is set
-	envVal, _ := os.LookupEnv("DO_NOT_DESTROY_ON_FAILURE")
-	// Destroy the temporary existing resources if required
-	if t.Failed() && strings.ToLower(envVal) == "true" {
-		fmt.Println("Terratest failed. Debug the test and delete resources manually.")
-	} else {
-		logger.Log(t, "START: Destroy (existing resources)")
-		terraform.DestroyContext(t, context.Background(), existingTerraformOptions)
-		terraform.WorkspaceDeleteContext(t, context.Background(), existingTerraformOptions, prefix)
-		logger.Log(t, "END: Destroy (existing resources)")
-	}
-}
-
-// Upgrade test for "Fully configurable" DA variation in schematics
-func TestFullyConfigurableSolutionInSchematicsUpgrade(t *testing.T) {
-	t.Parallel()
-
-	// Use the shared setup function to prepare agent schematic options and Terraform prereqs
-	prefix := fmt.Sprintf("cts-u-%s", strings.ToLower(random.UniqueID()))
-	options, existingTerraformOptions := setupFullyConfigurableOptions(t, prefix)
-
-	if options == nil || existingTerraformOptions == nil {
-		t.Fatal("Failed to create agent schematic options (prerequisite Terraform deployment failed)")
-	}
-	options.CheckApplyResultForUpgrade = true
-
-	err := options.RunSchematicUpgradeTest()
-	if !options.UpgradeTestSkipped {
-		assert.NoError(t, err, "Upgrade test should complete without errors")
-	}
-
-	// Check if "DO_NOT_DESTROY_ON_FAILURE" is set
-	envVal, _ := os.LookupEnv("DO_NOT_DESTROY_ON_FAILURE")
-	// Destroy the temporary existing resources if required
-	if t.Failed() && strings.ToLower(envVal) == "true" {
-		fmt.Println("Terratest failed. Debug the test and delete resources manually.")
-	} else {
-		logger.Log(t, "START: Destroy (existing resources)")
-		terraform.DestroyContext(t, context.Background(), existingTerraformOptions)
-		terraform.WorkspaceDeleteContext(t, context.Background(), existingTerraformOptions, prefix)
-		logger.Log(t, "END: Destroy (existing resources)")
-	}
-}
-
-func TestFullyConfigurableSolutionExistingResources(t *testing.T) {
-	t.Parallel()
-
-	// ------------------------------------------------------------------------------------
-	// Create SLZ VPC, SM private cert, resource group first
-	// ------------------------------------------------------------------------------------
-
-	prefix := fmt.Sprintf("cts-s-ext-%s", strings.ToLower(random.UniqueID()))
-	realTerraformDir := "./resources"
-	tempTerraformDir, _ := files.CopyTerraformFolderToTemp(realTerraformDir, fmt.Sprintf(prefix+"-%s", strings.ToLower(random.UniqueID())))
-	tags := common.GetTagsFromTravis()
-
-	// Verify ibmcloud_api_key variable is set
-	checkVariable := "TF_VAR_ibmcloud_api_key"
-	val, present := os.LookupEnv(checkVariable)
-	require.True(t, present, checkVariable+" environment variable not set")
-	require.NotEqual(t, "", val, checkVariable+" environment variable is empty")
-
-	// Programmatically determine region to use based on availability
-	region, _ := testhelper.GetBestVpcRegion(val, "../common-dev-assets/common-go-assets/cloudinfo-region-vpc-gen2-prefs.yaml", "eu-de")
-
-	logger.Log(t, "Tempdir: ", tempTerraformDir)
-	existingTerraformOptions := terraform.WithDefaultRetryableErrors(t, &terraform.Options{
-		TerraformDir: tempTerraformDir,
-		Vars: map[string]interface{}{
-			"prefix":                                prefix,
-			"region":                                region,
-			"resource_tags":                         tags,
-			"existing_secrets_manager_instance_crn": permanentResources["secretsManagerCRN"],
-			"certificate_template_name":             permanentResources["privateCertTemplateName"],
-		},
-		// Set Upgrade to true to ensure latest version of providers and modules are used by terratest.
-		// This is the same as setting the -upgrade=true flag with terraform.
-		Upgrade: true,
-	})
-
-	terraform.WorkspaceSelectOrNewContext(t, context.Background(), existingTerraformOptions, prefix)
-
-	_, existErr := terraform.InitAndApplyContextE(t, context.Background(), existingTerraformOptions)
-	if existErr != nil {
-		assert.True(t, existErr == nil, "Init and Apply of temp existing resource failed")
-	} else {
-		// ------------------------------------------------------------------------------------
-		// Deploy VPN solution
-		// ------------------------------------------------------------------------------------
-		options := testhelper.TestOptionsDefault(&testhelper.TestOptions{
-			Testing:      t,
-			TerraformDir: fullyConfigurableFlavorDir,
-			// Do not hard fail the test if the implicit destroy steps fail to allow a full destroy of resource to occur
-			ImplicitRequired: false,
-			TerraformVars: map[string]interface{}{
-				"prefix":                                prefix,
-				"existing_resource_group_name":          terraform.OutputContext(t, context.Background(), existingTerraformOptions, "resource_group_name"),
-				"existing_vpc_crn":                      terraform.OutputContext(t, context.Background(), existingTerraformOptions, "management_vpc_crn"),
-				"existing_secrets_manager_cert_crn":     terraform.OutputContext(t, context.Background(), existingTerraformOptions, "sm_private_cert_crn"),
-				"existing_security_group_ids":           []string{terraform.OutputContext(t, context.Background(), existingTerraformOptions, "vpc_security_group_id")},
-				"existing_secrets_manager_instance_crn": permanentResources["secretsManagerCRN"],
-				"add_security_group":                    false,
-				"provider_visibility":                   "public",
-			},
-		})
-		output, err := options.RunTestConsistency()
-		assert.Nil(t, err, "This should not have errored")
-		assert.NotNil(t, output, "Expected some output")
-	}
-
-	// // Check if "DO_NOT_DESTROY_ON_FAILURE" is set
-	envVal, _ := os.LookupEnv("DO_NOT_DESTROY_ON_FAILURE")
-	// // Destroy the temporary existing resources if required
-	if t.Failed() && strings.ToLower(envVal) == "true" {
-		fmt.Println("Terratest failed. Debug the test and delete resources manually.")
-	} else {
-		logger.Log(t, "START: Destroy (existing resources)")
-		terraform.DestroyContext(t, context.Background(), existingTerraformOptions)
-		terraform.WorkspaceDeleteContext(t, context.Background(), existingTerraformOptions, prefix)
-		logger.Log(t, "END: Destroy (existing resources)")
-	}
-}
-
-func TestAddonsDefaultConfiguration(t *testing.T) {
-
-	t.Parallel()
-	overrideInputMappings := true
-	options := testaddons.TestAddonsOptionsDefault(&testaddons.TestAddonOptions{
-		Testing:               t,
-		Prefix:                "cts-vpn",
-		QuietMode:             false,                  // Suppress logs except on failure
-		OverrideInputMappings: &overrideInputMappings, // service_plan on SM dependency is also set via reference from parent secrets_manager_service_plan; allow explicit __NULL__ to take precedence
-	})
-
-	// use unique resource group to prevent s2s auth policy clash
-	uniqueResourceGroup := generateUniqueResourceGroupName(options.Prefix)
-
-	options.AddonConfig = cloudinfo.NewAddonConfigTerraform(
-		options.Prefix,
-		"deploy-arch-ibm-client-to-site-vpn",
-		"fully-configurable",
-		map[string]interface{}{
-			// prefix must be set explicitly: it is shared (reference_version) with the private cert dependency and engine,
-			// which name the template "<prefix>-template". Without this it defaults to a random value.
-			"prefix":                       options.Prefix,
-			"region":                       "eu-de",
-			"secrets_manager_service_plan": "trial",
-			// use unique resource group to prevent s2s auth policy clash
-			"existing_resource_group_name": uniqueResourceGroup,
-		},
-	)
-
-	//	use existing secrets manager instance to prevent hitting 20 trial instance limit in account
-	options.AddonConfig.Dependencies = []cloudinfo.AddonConfig{
-		{
-			OfferingName:   "deploy-arch-ibm-secrets-manager",
-			OfferingFlavor: "fully-configurable",
-			Inputs: map[string]interface{}{
-				"existing_secrets_manager_crn":         permanentResources["privateOnlySecMgrCRN"],
-				"service_plan":                         "__NULL__", // no plan value needed when using existing SM
-				"skip_secrets_manager_iam_auth_policy": true,       // since using an existing Secrets Manager instance, attempting to re-create auth policy can cause conflicts if the policy already exists
-				"secret_groups":                        []string{}, // passing empty array for secret groups as default value is creating general group and it will cause conflicts as we are using an existing SM
-			},
-		},
-		// private cert v1.12.16+ no longer maps cert_template from the private cert engine, so it must be provided.
-		{
-			OfferingName:   "deploy-arch-secrets-manager-private-cert",
-			OfferingFlavor: "fully-configurable",
-			Inputs: map[string]interface{}{
-				"cert_template": fmt.Sprintf("%s-template", options.Prefix),
-			},
-		},
-		// Disable target / route creation to prevent hitting quota in account
-		{
-			OfferingName:   "deploy-arch-ibm-cloud-monitoring",
-			OfferingFlavor: "fully-configurable",
-			Inputs: map[string]interface{}{
-				"enable_metrics_routing_to_cloud_monitoring": false,
-			},
-		},
-		{
-			OfferingName:   "deploy-arch-ibm-activity-tracker",
-			OfferingFlavor: "fully-configurable",
-			Inputs: map[string]interface{}{
-				"enable_activity_tracker_event_routing_to_cloud_logs": false,
-			},
-		},
-	}
-
-	var err = sharedInfoSvc.WithNewResourceGroup(uniqueResourceGroup, func() error {
-		return options.RunAddonTest()
-	})
-	require.NoError(t, err)
-
-}
-
-func generateUniqueResourceGroupName(baseName string) string {
-	id := uuid.New().String()[:8]
-	return fmt.Sprintf("%s-%s", baseName, id)
+	assert.NotNil(t, output, "Expected some output")
 }
