@@ -4,7 +4,7 @@
 
 module "landing_zone" {
   source                     = "terraform-ibm-modules/landing-zone/ibm//patterns//vpc//module"
-  version                    = "8.23.15"
+  version                    = "8.23.16"
   region                     = var.region
   prefix                     = var.prefix
   tags                       = var.resource_tags
